@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>公共自行車調度再平衡 Bike-share Rebalancing｜需求模擬與卡車路線最佳化</title>
+<style>
+:root{--bg:#0c1410;--panel:#14201a;--panel2:#1c2c23;--ink:#ecf6ee;--mut:#a3bda9;--acc:#ffd166;--acc2:#4cc9f0;--good:#6ee7a0;--bad:#ff6b7a;--line:#2a3d31}
+*{box-sizing:border-box}html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;line-height:1.55}
+header{padding:20px 16px 6px;max-width:1180px;margin:0 auto}
+h1{font-size:clamp(22px,4.5vw,34px);margin:0 0 4px}
+.sub{color:var(--mut);margin:0 0 6px;font-size:15px}
+main{max-width:1180px;margin:0 auto;padding:10px 16px 24px;display:grid;grid-template-columns:1fr;gap:14px}
+@media(min-width:920px){main{grid-template-columns:minmax(0,1fr) 320px}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
+.card h2{font-size:17px;margin:0 0 8px}
+canvas{display:block;width:100%;height:auto;border-radius:10px;background:#0e1a13}
+#map{aspect-ratio:16/10}
+#chart{aspect-ratio:16/7;margin-top:10px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--mut);margin-top:8px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 2px}
+button{background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:9px 14px;font-size:15px;cursor:pointer;min-height:42px}
+button:hover{border-color:var(--acc)}button.primary{background:var(--acc);color:#23160a;border-color:var(--acc);font-weight:700}
+button[aria-pressed="true"]{background:var(--acc2);color:#08131c;border-color:var(--acc2);font-weight:700}
+label.ctl{display:block;font-size:14px;color:var(--mut);margin:12px 0 2px}
+label.ctl b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc);height:32px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:10px}
+.stat{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:9px 11px}
+.stat .k{font-size:12px;color:var(--mut)}.stat .v{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums}
+.stat .v small{font-size:12px;color:var(--mut);font-weight:400}
+table{width:100%;border-collapse:collapse;font-size:13.5px;font-variant-numeric:tabular-nums}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right}
+th:first-child,td:first-child{text-align:left}th{color:var(--mut);font-weight:600}
+.note{font-size:13.5px;color:var(--mut)}.note b{color:var(--ink)}
+#status{font-size:14.5px;margin:8px 0 0}
+footer{max-width:1180px;margin:0 auto;padding:6px 16px 28px;color:var(--mut);font-size:13px}
+.scroll{overflow-x:auto}
+</style>
+</head>
+<body>
+<header>
+<h1>🚲 公共自行車調度再平衡</h1>
+<p class="sub">Bike-share Rebalancing：早高峰住宅區被借空、辦公區被還爆。模擬一整天的借還需求（Poisson 到達、依站點類型選目的地），再讓調度卡車以「最近鄰＋2-opt」路線把車從滿站搬到空站，比較有／無調度的<b>流失租借</b>。</p>
+</header>
+<main>
+<section class="card">
+<h2>站點網路（圓圈＝站點，填滿程度＝車輛比例；折線＝最近一次調度路線）</h2>
+<canvas id="map" width="960" height="600" aria-label="自行車站點網路與調度路線圖"></canvas>
+<div class="legend" id="legend">
+<span>🏠 住宅區</span><span>🏢 辦公區</span><span>🚇 轉運站</span><span>◐ 混合區</span>
+<span style="color:var(--bad)">● 空站／滿站警戒</span><span style="color:var(--acc)">— 調度卡車路線</span><span>■ 車輛基地（depot）</span>
+</div>
+<h2 style="margin-top:16px">全天累計流失租借（有調度 vs 無調度，同一需求種子）</h2>
+<canvas id="chart" width="960" height="420" aria-label="累計流失租借曲線圖"></canvas>
+<div class="legend"><span style="color:var(--good)">— 有調度</span><span style="color:var(--bad)">— 無調度</span><span>陰影＝早／晚尖峰</span></div>
+<p id="status"></p>
+<div class="stats">
+<div class="stat"><div class="k">流失租借（有調度）</div><div class="v" id="stLost">–</div></div>
+<div class="stat"><div class="k">流失租借（無調度）</div><div class="v" id="stLostNo">–</div></div>
+<div class="stat"><div class="k">調度挽回</div><div class="v" id="stSaved">–</div></div>
+<div class="stat"><div class="k">成功租借</div><div class="v" id="stServed">–</div></div>
+<div class="stat"><div class="k">滿站改道還車</div><div class="v" id="stBlocked">–</div></div>
+<div class="stat"><div class="k">卡車里程／搬運車輛</div><div class="v" id="stTruck">–</div></div>
+</div>
+</section>
+<aside class="card">
+<h2>參數（示意值）</h2>
+<label class="ctl">站點數量 <b id="vStations"></b></label>
+<input type="range" id="rngStations" min="12" max="36" step="4" value="20">
+<label class="ctl">需求強度（倍率） <b id="vDemand"></b></label>
+<input type="range" id="rngDemand" min="0.4" max="2.2" step="0.1" value="1">
+<label class="ctl">每站車柱容量 <b id="vCap"></b></label>
+<input type="range" id="rngCap" min="12" max="40" step="2" value="24">
+<label class="ctl">調度卡車容量（台） <b id="vTruckCap"></b></label>
+<input type="range" id="rngTruckCap" min="8" max="40" step="2" value="20">
+<label class="ctl">每日調度次數 <b id="vRuns"></b></label>
+<input type="range" id="rngRuns" min="0" max="6" step="1" value="3">
+<label class="ctl">初始車輛比例 <b id="vInit"></b></label>
+<input type="range" id="rngInit" min="0.25" max="0.75" step="0.05" value="0.5">
+<div class="row">
+<button id="btnSeed" class="primary">🎲 換一天（新種子）</button>
+<button id="btnEnd" aria-pressed="false">地圖顯示：尖峰後狀態</button>
+</div>
+<p class="note" style="margin-top:14px"><b>模型說明</b></p>
+<p class="note">站點分住宅／辦公／轉運／混合四類。借車到達率依「站點類型 × 小時」的需求曲線（早尖峰住宅借出、辦公還入；晚尖峰反向），以 Poisson 過程抽樣（5 分鐘步進）；目的地依類型吸引力與距離衰減加權選擇，行程時間依距離估算。起站無車＝<b>流失租借</b>；訖站滿柱＝改道至最近有空柱的站（計一次滿站改道）。</p>
+<p class="note"><b>調度路線</b>：在排定時刻依「站點類型 × 時段」目標水位挑站（早晨住宅區目標 65%、辦公區 35%；午後反向，為晚尖峰預置），偏離目標逾 15 個百分點者納入路線。清晨初始車輛亦依類型預置（住宅較多、辦公較少）。路線先以<b>最近鄰</b>建構（全程檢查卡車載量不可為負、不可超載），再以 <b>2-opt</b> 反覆翻轉路段縮短里程（同樣檢查載量可行性）。</p>
+<p class="note">簡化與誠實標示：需求曲線、站點配置與速率皆為<b>示意參數</b>，非任何實際系統資料；調度搬運以規劃當下狀態一次執行（里程與站數計入成本，未逐站延遲套用），天氣、活動與會員行為未納入。</p>
+</aside>
+<section class="card">
+<h2>調度班次明細</h2>
+<div class="scroll"><table id="tbl">
+<thead><tr><th>時刻</th><th>停靠次數</th><th>搬運車輛</th><th>路線里程（km）</th><th>最近鄰里程（km）</th><th>2-opt 節省</th></tr></thead>
+<tbody></tbody></table></div>
+<p class="note" id="tblNote"></p>
+</section>
+</main>
+<footer>
+<p>免責聲明：本頁為教育／示範用途的模擬模型，需求曲線、站點與所有參數均為示意值，不代表任何實際公共自行車系統的營運資料，亦不構成調度決策建議。計算全在本機瀏覽器執行，不蒐集任何資料。</p>
+</footer>
+<script>
+"use strict";
+/* ---------- core model (pure, testable) ---------- */
+function mulberry32(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+function poisson(rnd,lambda){
+  if(lambda<=0)return 0;
+  if(lambda>30){ /* normal approx for large lambda */
+    let u=0,v=0;while(!u)u=rnd();while(!v)v=rnd();
+    return Math.max(0,Math.round(lambda+Math.sqrt(lambda)*Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)));
+  }
+  const L=Math.exp(-lambda);let k=0,p=1;
+  do{k++;p*=rnd();}while(p>L);
+  return k-1;
+}
+const TYPES=["home","office","transit","mixed"];
+const TYPE_LABEL={home:"住宅",office:"辦公",transit:"轉運",mixed:"混合"};
+/* stations on a jittered grid over a 6x4.5 km area; centre = office, ring = home */
+function createNetwork(n,cap,seed){
+  const rnd=mulberry32(seed),cols=Math.ceil(Math.sqrt(n*1.33)),rows=Math.ceil(n/cols),st=[];
+  for(let i=0;i<n;i++){
+    const gx=i%cols,gy=Math.floor(i/cols);
+    const x=(gx+0.5)/cols*6+(rnd()-0.5)*0.5,y=(gy+0.5)/rows*4.5+(rnd()-0.5)*0.4;
+    const dC=Math.hypot(x-3,y-2.25);
+    let type;
+    if(i%7===3)type="transit";
+    else if(dC<1.35)type="office";
+    else if(dC>2.15)type="home";
+    else type=rnd()<0.5?"mixed":(rnd()<0.5?"home":"office");
+    st.push({id:i,x:+x.toFixed(3),y:+y.toFixed(3),type,cap});
+  }
+  return st;
+}
+/* rentals/hour leaving a station of this type at this hour (illustrative) */
+function demandRate(type,hour){
+  const g=(c,w)=>Math.exp(-Math.pow((hour-c)/w,2));
+  switch(type){
+    case "home":   return 1.2+11*g(8,1.1)+4*g(18.5,1.6)+3*g(12.5,2.5);
+    case "office": return 1.2+4*g(8.5,1.4)+11*g(18,1.1)+4*g(12.5,2);
+    case "transit":return 2+8*g(8,1.2)+8*g(18,1.2)+4*g(13,3);
+    default:       return 1.5+5.5*g(8.5,1.6)+5.5*g(17.5,1.6)+5*g(12.5,2.5);
+  }
+}
+/* attraction weight of a destination type at this hour */
+function attraction(type,hour){
+  const g=(c,w)=>Math.exp(-Math.pow((hour-c)/w,2));
+  switch(type){
+    case "home":   return 0.5+2.6*g(18.5,1.6)+0.4*g(12.5,3);
+    case "office": return 0.5+2.8*g(8.5,1.3)+0.6*g(12.5,2);
+    case "transit":return 0.8+1.4*g(8,1.5)+1.4*g(18,1.5);
+    default:       return 1.0+0.8*g(12.5,2.5);
+  }
+}
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+/* ---- rebalancing route: nearest neighbour + 2-opt, load-feasible ---- */
+/* stops: [{station, delta}] delta>0 truck picks up bikes, delta<0 drops off */
+function routeDistance(depot,stops,order){
+  let d=0,prev=depot;
+  for(const idx of order){d+=dist(prev,stops[idx].station);prev=stops[idx].station;}
+  return d+dist(prev,depot);
+}
+function loadFeasible(stops,order,truckCap){
+  let load=0;
+  for(const idx of order){load+=stops[idx].delta;if(load<0||load>truckCap)return false;}
+  return true;
+}
+function planRoute(depot,stops,truckCap){
+  if(!stops.length)return{order:[],distance:0,nnDistance:0,moved:0};
+  /* split oversized pickups/dropoffs are pre-clamped by caller; assume |delta|<=truckCap */
+  const remaining=new Set(stops.map((_,i)=>i)),order=[];
+  let cur=depot,load=0;
+  while(remaining.size){
+    let best=-1,bestD=Infinity;
+    for(const i of remaining){
+      const nl=load+stops[i].delta;
+      if(nl<0||nl>truckCap)continue;
+      const d=dist(cur,stops[i].station);
+      if(d<bestD){bestD=d;best=i;}
+    }
+    if(best<0){ /* stuck: must unload somewhere impossible -> take nearest pickup to shed? break */
+      /* fall back: nearest remaining regardless (caller clamps deltas so this is rare) */
+      for(const i of remaining){const d=dist(cur,stops[i].station);if(d<bestD){bestD=d;best=i;}}
+    }
+    order.push(best);remaining.delete(best);load+=stops[best].delta;cur=stops[best].station;
+  }
+  const nnDistance=routeDistance(depot,stops,order);
+  /* 2-opt with feasibility check */
+  let improved=true,guard=0;
+  while(improved&&guard++<60){
+    improved=false;
+    for(let i=0;i<order.length-1;i++)for(let j=i+2;j<order.length;j++){
+      const cand=order.slice(0,i).concat(order.slice(i,j+1).reverse(),order.slice(j+1));
+      if(routeDistance(depot,stops,cand)<routeDistance(depot,stops,order)-1e-9&&loadFeasible(stops,cand,truckCap)){
+        order.splice(0,order.length,...cand);improved=true;
+      }
+    }
+  }
+  const moved=stops.reduce((a,s)=>a+Math.max(0,s.delta),0);
+  return{order,distance:routeDistance(depot,stops,order),nnDistance,moved,
+         feasible:loadFeasible(stops,order,truckCap)};
+}
+/* choose stops needing service; clamp deltas so a single truck load can serve them */
+/* target fill by station type and time of day: pre-position bikes where the
+   next peak will borrow them (morning: home; afternoon/evening: office) */
+function targetFracFor(type,hour){
+  if(hour==null)return 0.5;
+  if(hour<10)return{home:0.65,transit:0.6,mixed:0.5,office:0.35}[type];
+  return{office:0.65,transit:0.6,mixed:0.5,home:0.35}[type];
+}
+function planStops(stations,bikes,truckCap,hour){
+  const stops=[];
+  stations.forEach((s,i)=>{
+    const frac=bikes[i]/s.cap,tf=targetFracFor(s.type,hour),target=Math.round(s.cap*tf);
+    if(frac<tf-0.15){const need=Math.min(target-bikes[i],truckCap);if(need>0)stops.push({station:s,idx:i,delta:-need});}
+    else if(frac>tf+0.15){const give=Math.min(bikes[i]-target,truckCap);if(give>0)stops.push({station:s,idx:i,delta:give});}
+  });
+  /* balance: total drop-offs cannot exceed total pickups (+ initial load 0) */
+  let pick=stops.filter(s=>s.delta>0).reduce((a,s)=>a+s.delta,0);
+  for(const s of stops)if(s.delta<0){
+    const can=Math.min(-s.delta,pick);s.delta=-can;pick-=can;
+  }
+  let kept=stops.filter(s=>s.delta!==0);
+  /* truck can never carry more than cap + what it drops off along the way:
+     trim excess pickups (leave those bikes where they are) */
+  const dropTotal=kept.filter(s=>s.delta<0).reduce((a,s)=>a-s.delta,0);
+  let pickBudget=truckCap+dropTotal;
+  for(const s of kept)if(s.delta>0){s.delta=Math.min(s.delta,pickBudget);pickBudget-=s.delta;}
+  kept=kept.filter(s=>s.delta!==0);
+  /* split into chunks <= cap/2 so a load-feasible next stop always exists */
+  const chunk=Math.max(1,Math.floor(truckCap/2)),out=[];
+  for(const s of kept){
+    let rest=Math.abs(s.delta),sign=Math.sign(s.delta);
+    while(rest>0){const c=Math.min(chunk,rest);out.push({station:s.station,idx:s.idx,delta:sign*c});rest-=c;}
+  }
+  return out;
+}
+const REBALANCE_HOURS=[[],[10.5],[8.5,16.5],[8.5,13.5,16.5],[8.5,10.5,13.5,16.5],[8.5,10.5,12.5,14.5,16.5],[8,9.5,11.5,14,16.5,19]];
+function simulateDay(opts){
+  const o=Object.assign({stations:20,cap:24,demand:1,truckCap:20,runs:3,initFrac:0.5,seed:1,rebalance:true},opts||{});
+  const stations=createNetwork(o.stations,o.cap,o.seed);
+  const depot={x:3,y:2.25};
+  const initOffset={home:0.15,transit:0.05,mixed:0,office:-0.15};
+  const bikes=stations.map(s=>Math.round(s.cap*Math.min(0.9,Math.max(0.1,o.initFrac+initOffset[s.type]))));
+  const rnd=mulberry32(o.seed*7919+13);
+  const stepMin=5,startH=5,endH=23,steps=Math.round((endH-startH)*60/stepMin);
+  const arrivals=new Map(); /* step -> [stationIdx] */
+  let served=0,lost=0,blocked=0,attempts=0;
+  const lostSeries=[],hourlyLost=[];
+  const rebalanceAt=o.rebalance?(REBALANCE_HOURS[Math.min(o.runs,6)]||[]):[];
+  const runsLog=[];let truckKm=0,bikesMoved=0,lastRoute=null,snapshot=null;
+  function doRebalance(hour){
+    const stops=planStops(stations,bikes,o.truckCap,hour);
+    if(!stops.length){runsLog.push({hour,stops:0,moved:0,km:0,nnKm:0});return;}
+    const route=planRoute(depot,stops,o.truckCap);
+    for(const idx of route.order){const s=stops[idx];bikes[s.idx]-=s.delta;}
+    truckKm+=route.distance;bikesMoved+=route.moved;
+    lastRoute={depot,points:route.order.map(i=>stops[i].station),hour};
+    runsLog.push({hour,stops:stops.length,moved:route.moved,km:route.distance,nnKm:route.nnDistance});
+  }
+  for(let step=0;step<=steps;step++){
+    const hour=startH+step*stepMin/60;
+    for(const h of rebalanceAt)if(Math.abs(hour-h)<stepMin/120)doRebalance(h);
+    if(!snapshot&&hour>=9.5)snapshot=bikes.slice();
+    const due=arrivals.get(step);
+    if(due)for(let dest of due){
+      if(bikes[dest]>=stations[dest].cap){
+        blocked++;
+        let best=-1,bestD=Infinity;
+        stations.forEach((s,i)=>{if(bikes[i]<s.cap){const d=dist(s,stations[dest]);if(d<bestD){bestD=d;best=i;}}});
+        if(best<0)continue; /* whole system full: bike held by rider, not counted */
+        dest=best;
+      }
+      bikes[dest]++;
+    }
+    if(step===steps)break;
+    stations.forEach((s,i)=>{
+      const lambda=demandRate(s.type,hour)*o.demand*stepMin/60;
+      const tries=poisson(rnd,lambda);
+      for(let t=0;t<tries;t++){
+        attempts++;
+        if(bikes[i]<=0){lost++;continue;}
+        /* choose destination */
+        let total=0;const weights=stations.map((d,j)=>{
+          if(j===i)return 0;
+          const w=attraction(d.type,hour)*Math.exp(-dist(s,d)/2.2);total+=w;return w;
+        });
+        let r=rnd()*total,dest=i;
+        for(let j=0;j<weights.length;j++){r-=weights[j];if(r<=0){dest=j;break;}}
+        if(dest===i){lost++;continue;}
+        bikes[i]--;served++;
+        const rideMin=6+dist(s,stations[dest])/15*60; /* 15 km/h */
+        const arrStep=step+Math.max(1,Math.round(rideMin/stepMin));
+        if(!arrivals.has(arrStep))arrivals.set(arrStep,[]);
+        arrivals.get(arrStep).push(dest);
+      }
+    });
+    if(step%12===11||step===steps-1){lostSeries.push({hour:hour+stepMin/60,lost});}
+  }
+  if(!snapshot)snapshot=bikes.slice();
+  return{stations,bikes,snapshot,served,lost,blocked,attempts,truckKm,bikesMoved,
+         runsLog,lastRoute,lostSeries,depot,
+         emptyStations:bikes.filter(b=>b===0).length,
+         fullStations:bikes.filter((b,i)=>b>=stations[i].cap).length};
+}
+window.__app={mulberry32,poisson,createNetwork,demandRate,attraction,targetFracFor,planRoute,planStops,
+              routeDistance,loadFeasible,simulateDay,REBALANCE_HOURS,TYPE_LABEL};
+
+/* ---------- UI ---------- */
+const $=id=>document.getElementById(id);
+let seed=20261214,showEnd=false,lastWith=null;
+function opts(){
+  return{stations:+$("rngStations").value,cap:+$("rngCap").value,demand:+$("rngDemand").value,
+         truckCap:+$("rngTruckCap").value,runs:+$("rngRuns").value,initFrac:+$("rngInit").value,seed};
+}
+function drawMap(res){
+  const cv=$("map"),ctx=cv.getContext&&cv.getContext("2d");if(!ctx)return;
+  const W=cv.width,H=cv.height,pad=44;
+  const X=x=>pad+(W-2*pad)*x/6,Y=y=>pad+(H-2*pad)*y/4.5;
+  ctx.clearRect(0,0,W,H);
+  ctx.strokeStyle="#22362a";ctx.lineWidth=1;
+  for(let gx=0;gx<=6;gx++){ctx.beginPath();ctx.moveTo(X(gx),pad);ctx.lineTo(X(gx),H-pad);ctx.stroke();}
+  for(let gy=0;gy<=4;gy++){ctx.beginPath();ctx.moveTo(pad,Y(gy*1.125));ctx.lineTo(W-pad,Y(gy*1.125));ctx.stroke();}
+  const bikes=showEnd?res.bikes:res.snapshot;
+  if(res.lastRoute&&res.lastRoute.points.length){
+    ctx.strokeStyle="#ffd166";ctx.lineWidth=3;ctx.setLineDash([8,5]);ctx.beginPath();
+    ctx.moveTo(X(res.depot.x),Y(res.depot.y));
+    res.lastRoute.points.forEach(p=>ctx.lineTo(X(p.x),Y(p.y)));
+    ctx.lineTo(X(res.depot.x),Y(res.depot.y));ctx.stroke();ctx.setLineDash([]);
+  }
+  ctx.fillStyle="#ffd166";ctx.fillRect(X(res.depot.x)-7,Y(res.depot.y)-7,14,14);
+  ctx.fillStyle="#0c1410";ctx.font="bold 11px system-ui";ctx.textAlign="center";
+  ctx.fillText("基",X(res.depot.x),Y(res.depot.y)+4);ctx.textAlign="left";
+  const icon={home:"🏠",office:"🏢",transit:"🚇",mixed:"◐"};
+  res.stations.forEach((s,i)=>{
+    const frac=bikes[i]/s.cap,r=13+7*(s.cap/40);
+    ctx.beginPath();ctx.arc(X(s.x),Y(s.y),r,0,Math.PI*2);
+    ctx.fillStyle="#1c2c23";ctx.fill();
+    ctx.beginPath();ctx.moveTo(X(s.x),Y(s.y));
+    ctx.arc(X(s.x),Y(s.y),r,-Math.PI/2,-Math.PI/2+frac*Math.PI*2);ctx.closePath();
+    ctx.fillStyle=(frac<=0.12||frac>=0.92)?"#ff6b7a":(frac<0.3||frac>0.8)?"#ffb454":"#6ee7a0";
+    ctx.globalAlpha=0.85;ctx.fill();ctx.globalAlpha=1;
+    ctx.strokeStyle="#a3bda9";ctx.lineWidth=1.2;ctx.beginPath();ctx.arc(X(s.x),Y(s.y),r,0,Math.PI*2);ctx.stroke();
+    ctx.font="12px system-ui";ctx.textAlign="center";
+    ctx.fillText(icon[s.type],X(s.x),Y(s.y)-r-4);
+    ctx.fillStyle="#ecf6ee";ctx.font="bold 11px system-ui";
+    ctx.fillText(bikes[i]+"/"+s.cap,X(s.x),Y(s.y)+4);ctx.textAlign="left";
+  });
+  ctx.fillStyle="#a3bda9";ctx.font="13px system-ui";
+  ctx.fillText(showEnd?"23:00 日終狀態":"09:30 早尖峰後狀態（調度前後視班次而定）",pad,26);
+}
+function drawChart(withR,withoutR){
+  const cv=$("chart"),ctx=cv.getContext&&cv.getContext("2d");if(!ctx)return;
+  const W=cv.width,H=cv.height,padL=56,padR=18,padT=26,padB=40;
+  const maxY=Math.max(10,withR.lost,withoutR.lost)*1.12;
+  const X=h=>padL+(W-padL-padR)*(h-5)/18,Y=v=>H-padB-(H-padT-padB)*v/maxY;
+  ctx.clearRect(0,0,W,H);
+  ctx.fillStyle="rgba(255,209,102,0.10)";
+  [[7,9.5],[17,19.5]].forEach(([a,b])=>ctx.fillRect(X(a),padT,X(b)-X(a),H-padT-padB));
+  ctx.font="12px system-ui";
+  for(let h=6;h<=22;h+=2){ctx.strokeStyle="#22362a";ctx.beginPath();ctx.moveTo(X(h),padT);ctx.lineTo(X(h),H-padB);ctx.stroke();
+    ctx.fillStyle="#a3bda9";ctx.textAlign="center";ctx.fillText(h+":00",X(h),H-padB+18);ctx.textAlign="left";}
+  for(let f=0;f<=1.001;f+=0.25){const v=maxY*f;ctx.strokeStyle="#22362a";ctx.beginPath();ctx.moveTo(padL,Y(v));ctx.lineTo(W-padR,Y(v));ctx.stroke();
+    ctx.fillStyle="#a3bda9";ctx.textAlign="right";ctx.fillText(String(Math.round(v)),padL-6,Y(v)+4);ctx.textAlign="left";}
+  function line(series,color){
+    ctx.strokeStyle=color;ctx.lineWidth=3;ctx.beginPath();ctx.moveTo(X(5),Y(0));
+    series.forEach(p=>ctx.lineTo(X(Math.min(p.hour,23)),Y(p.lost)));ctx.stroke();
+  }
+  line(withoutR.lostSeries,"#ff6b7a");line(withR.lostSeries,"#6ee7a0");
+  ctx.fillStyle="#ff6b7a";ctx.fillText("無調度 "+withoutR.lost,X(23)-104,Y(withoutR.lost)-8);
+  ctx.fillStyle="#6ee7a0";ctx.fillText("有調度 "+withR.lost,X(23)-104,Y(withR.lost)+18);
+}
+function render(){
+  const o=opts();
+  $("vStations").textContent=o.stations;$("vDemand").textContent=o.demand.toFixed(1)+"×";
+  $("vCap").textContent=o.cap;$("vTruckCap").textContent=o.truckCap;
+  $("vRuns").textContent=o.runs;$("vInit").textContent=Math.round(o.initFrac*100)+"%";
+  const withR=simulateDay(Object.assign({},o,{rebalance:true}));
+  const withoutR=simulateDay(Object.assign({},o,{rebalance:false}));
+  lastWith=withR;
+  drawMap(withR);drawChart(withR,withoutR);
+  $("stLost").textContent=withR.lost;
+  $("stLostNo").textContent=withoutR.lost;
+  const saved=withoutR.lost-withR.lost;
+  $("stSaved").innerHTML=saved+" <small>次（"+(withoutR.lost?(saved/withoutR.lost*100).toFixed(0):0)+"%）</small>";
+  $("stServed").innerHTML=withR.served+" <small>/ 嘗試 "+withR.attempts+"</small>";
+  $("stBlocked").textContent=withR.blocked;
+  $("stTruck").innerHTML=withR.truckKm.toFixed(1)+" <small>km／"+withR.bikesMoved+" 台</small>";
+  $("status").textContent=o.runs===0
+    ?"目前設定每日調度 0 次——把「每日調度次數」拉高，看流失租借如何下降（代價是卡車里程）。"
+    :"調度 "+o.runs+" 班次共行駛 "+withR.truckKm.toFixed(1)+" km、搬運 "+withR.bikesMoved+" 台車，挽回 "+saved+
+     " 次租借（每挽回一次約 "+(saved>0?(withR.truckKm/saved).toFixed(2):"–")+" km）。日終空站 "+withR.emptyStations+" 個、滿站 "+withR.fullStations+" 個。";
+  const tb=$("tbl").querySelector("tbody");
+  tb.innerHTML=withR.runsLog.length?withR.runsLog.map(r=>{
+    const hh=Math.floor(r.hour),mm=Math.round((r.hour-hh)*60);
+    return"<tr><td>"+hh+":"+String(mm).padStart(2,"0")+"</td><td>"+r.stops+"</td><td>"+r.moved+
+      "</td><td>"+r.km.toFixed(2)+"</td><td>"+r.nnKm.toFixed(2)+"</td><td>"+
+      (r.nnKm>0?((1-r.km/r.nnKm)*100).toFixed(1)+"%":"–")+"</td></tr>";}).join("")
+    :'<tr><td colspan="6">無調度班次</td></tr>';
+  $("tblNote").textContent="路線演算法：最近鄰建構（檢查卡車載量 0～容量）＋2-opt 翻轉改善（同樣檢查載量可行性）。停靠站為低於 25% 或高於 75% 車輛比例者，目標拉回 50%。";
+}
+["rngStations","rngDemand","rngCap","rngTruckCap","rngRuns","rngInit"].forEach(id=>$(id).addEventListener("input",render));
+$("btnSeed").addEventListener("click",()=>{seed=(seed*1103515245+12345)>>>0;render();});
+$("btnEnd").addEventListener("click",e=>{showEnd=!showEnd;
+  e.currentTarget.setAttribute("aria-pressed",String(showEnd));
+  e.currentTarget.textContent=showEnd?"地圖顯示：日終狀態":"地圖顯示：尖峰後狀態";
+  if(lastWith)drawMap(lastWith);});
+render();
+</script>
+</body>
+</html>
